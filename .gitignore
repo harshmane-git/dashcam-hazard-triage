@@ -1,5 +1,4 @@
-
-# Python
+# Python cache
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -13,18 +12,21 @@ env/
 .vscode/
 .idea/
 
-# Environment variables and secrets
+# Secrets
 .env
 .env.*
 
-# Model weights and checkpoints
+# Model weights
 *.pt
 *.pth
 *.onnx
 *.h5
 *.keras
 
-# Generated experiment outputs
+# Datasets
+data/
+
+# Generated outputs
 outputs/
 outputs_nexar/
 runs/
@@ -33,17 +35,11 @@ wandb/
 # Research repository
 research/
 
-# Dataset: ignore everything except reproducibility split files
-data/*
-!data/nexar-collision-prediction/
+# Live demo generated data
+demo_live/
 
-data/nexar-collision-prediction/*
-!data/nexar-collision-prediction/splits/
-
-data/nexar-collision-prediction/splits/*
-!data/nexar-collision-prediction/splits/dev.csv
-!data/nexar-collision-prediction/splits/heldout.csv
-!data/nexar-collision-prediction/splits/split_manifest.json
+# Unnecessary test file
+config/eri test code.c
 
 # OS files
 .DS_Store

@@ -1,0 +1,453 @@
+# Two-Tier Dashcam Hazard Detection
+
+### Real-Time Collision Triggers with Triggered Risk Classification
+
+A research prototype that separates continuous, lightweight hazard triggering from computationally heavier analysis performed only on selected incidents. The system processes monocular dashcam footage, identifies potential hazards, and performs risk grading on clips associated with detected triggers.
+
+> **Research status:** This is an evaluated research prototype, not a production-ready collision-warning or autonomous-driving system. Experimental results reveal important limitations in both hazard triggering and severity classification.
+
+---
+
+## 1. Overview
+
+Dashcams record hours of driving footage, but most of it contains uneventful driving. Reviewing or uploading every frame is inefficient.
+
+This project proposes a **two-tier dashcam hazard detection system**:
+
+- **Tier 1 – Continuous Hazard Detection:** Uses YOLO26-N object detection and ByteTrack tracking to identify relevant road users, estimate Time-to-Collision (TTC), and detect potential hazards using an adaptive ego-lane model.
+- **Tier 2 – Triggered Risk Classification:** Processes only detected incidents, extracts relevant features, assigns a risk level (Low, Medium, or High), and performs corresponding actions.
+
+The architecture separates continuous detection from incident-level analysis, allowing the classification stage to be replaced without modifying the detection pipeline.
+
+## 2. System Architecture
+
+```text
+              Monocular Dashcam Video
+                         |
+                         v
+                YOLO26-N Detection
+                         |
+                         v
+                  ByteTrack Tracking
+                         |
+                         v
+             TTC Estimation + Adaptive
+                   Ego-Lane Model
+                         |
+                         v
+              Hazard Trigger Detection
+                         |
+                         v
+                 Incident Merging
+                         |
+                         v
+              Triggered Clip Extraction
+                  (5s before / 3s after)
+                         |
+                         v
+                Seven Feature Extraction
+                         |
+                         v
+                 Risk Classification
+                  /       |       \
+                Low    Medium    High
+                 |       |         |
+              Archive  Notify    Flag for
+                                Report
+```
+
+## 3. Tier 1: Detection, Tracking and Hazard Triggering
+
+Tier 1 continuously processes dashcam frames using YOLO26-N and ByteTrack.
+
+### Object Detection and Tracking
+
+The system detects and tracks the following COCO classes:
+
+- Person
+- Bicycle
+- Car
+- Bus
+- Truck
+
+| Parameter | Configuration |
+|---|---|
+| Detector | YOLO26-N (YOLO11-N fallback) |
+| Input Resolution | 640 px |
+| Confidence Threshold | 0.30 |
+| Object Tracker | ByteTrack |
+| TTC Window | 0.6 seconds |
+| Minimum TTC Samples | 5 |
+| Slope Penalty (k) | 1.5 |
+
+### Time-to-Collision (TTC) Estimation
+
+The system estimates TTC using bounding-box height growth.
+
+Since bounding-box height is inversely proportional to object distance, its rate of expansion provides an estimate of the time remaining before collision.
+
+The basic TTC equation is:
+
+\[
+TTC = \frac{h}{s}
+\]
+
+Where:
+- \(h\) = Bounding-box height
+- \(s\) = Estimated bounding-box height growth rate
+
+To account for uncertainty in slope estimation, a conservative TTC estimator is used:
+
+\[
+TTC_c = \frac{h}{s-k \cdot SE(s)}
+\]
+
+Where:
+- \(SE(s)\) = Standard error of the estimated slope
+- \(k = 1.5\) = Conservative slope penalty
+
+Timestamps are used instead of assuming a fixed frame rate, allowing videos with slightly different frame rates to be processed consistently.
+
+### Adaptive Ego-Lane Estimation
+
+The system estimates the ego-lane independently for each video using tracked-object geometry.
+
+It estimates:
+- Horizon row
+- Vanishing-point column
+- Normalized lateral object offset
+
+The default lane half-width is 1.1 camera heights.
+
+A static trapezoid mode is also retained for comparison and ablation.
+
+### Hazard Trigger Conditions
+
+**Vehicle triggers:**
+- Bounding-box height exceeds 6% of frame height.
+- Object remains in the lane region for five consecutive frames.
+- Conservative TTC is at most 2.5 seconds for at least 0.3 seconds.
+
+**Pedestrian and cyclist triggers:**
+- Proximity trigger when bounding-box height exceeds 25% of frame height.
+- TTC trigger when bounding-box height exceeds 8% and conservative TTC is at most 2.0 seconds.
+- A wider lane region is used to account for road users entering from the sides.
+
+Triggers occurring less than 3 seconds apart are merged into a single incident.
+
+---
+
+## 4. Tier 2: Incident-Level Risk Classification
+
+Tier 2 operates only on incidents generated by Tier 1.
+
+For each incident, the system extracts a video clip containing:
+
+- 5 seconds before the trigger
+- 3 seconds after the trigger
+
+Seven incident-level features are extracted from the primary tracked object:
+
+1. Minimum TTC
+2. Maximum bounding-box height fraction
+3. Risk duration
+4. Maximum relative growth
+5. Minimum absolute lateral offset
+6. Number of tracks involved
+7. Pedestrian/cyclist involvement flag
+
+### Risk Classification
+
+The classifier uses a common `predict(features)` interface, allowing different classification approaches to be evaluated.
+
+The project investigates:
+- Rule-based classification
+- Logistic Regression
+- Histogram Gradient Boosting
+
+### Cumulative Actions
+
+| Risk Level | System Action |
+|---|---|
+| Low | Archive clip |
+| Medium | Archive clip + Send notification |
+| High | Archive clip + Send notification + Flag for report |
+
+The rule-based thresholds are development-set settings and should not be interpreted as validated safety thresholds.
+
+---
+
+## 5. Dataset and Evaluation
+
+### Own-Footage Development Dataset
+
+The development dataset consists of:
+
+- 410 processed dashcam videos.
+- 169 generated incidents.
+- 167 manually labeled incidents.
+
+Each incident receives two labels:
+
+- `risk`: Low, Medium, or High.
+- `trigger_valid`: 0 or 1.
+
+The labeled incidents comprise:
+
+| Risk Level | Incidents |
+|---|---:|
+| Low | 150 |
+| Medium | 13 |
+| High | 4 |
+| **Total** | **167** |
+
+The evaluation uses:
+- Wilson 95% confidence intervals.
+- Video-level bootstrap intervals.
+- Repeated five-fold cross-validation grouped by source video.
+
+Tier 1 settings are frozen once labeling begins to maintain consistency.
+
+### Nexar Collision Dataset
+
+The Nexar collision dataset is used as an independent evaluation source.
+
+Its training portion contains:
+- 1,500 labeled videos.
+- 750 positive samples.
+- 750 negative samples.
+
+A preliminary pilot evaluation was conducted using:
+- 10 positive videos.
+- 10 negative videos.
+
+The full held-out evaluation has not yet been completed.
+
+**Dataset notice:** The Nexar dataset is not included in this GitHub repository. Users must obtain it separately and comply with its ethical-use restrictions and competition terms.
+
+---
+
+## 6. Experimental Results
+
+The following results are reported in the project paper.
+
+### 6.1 Trigger Quality
+
+| Metric | Result |
+|---|---:|
+| Trigger Precision | 43% |
+| True Triggers | 72 / 167 |
+| Wilson 95% CI | 36–51% |
+| Medium/High Hazard Recall | 38% (3/8) |
+| Hazard Recall 95% CI | 14–69% |
+| Tier 1 Feature AUC | Approximately 0.73 |
+
+The estimated false-trigger rate was approximately 28 per hour. However, this figure was calculated using assumed 30-second clip durations and requires recomputation using actual video durations.
+
+### 6.2 Severity Classification
+
+The following methods were evaluated on the own-footage development dataset.
+
+| Method | Accuracy | Macro-F1 | Severity-B AUC |
+|---|---:|---:|---:|
+| Always Predict Low | 0.90 | 0.32 | — |
+| Rule-Based Classifier | 0.19 | 0.16 | 0.52 |
+| Logistic Regression | 0.64 | 0.32 | 0.70 |
+| Histogram Gradient Boosting | 0.83 | 0.30 | 0.64 |
+
+Neither learned classifier outperforms the always-Low baseline in accuracy or macro-F1.
+
+These results suggest that the seven incident-level features carry limited severity information, particularly given the small and imbalanced dataset.
+
+### 6.3 Nexar Pilot Evaluation
+
+Recall on the 10 positive Nexar pilot videos:
+
+| Alert-to-Event Margin | Hits | Recall |
+|---|---:|---:|
+| 0 seconds | 1/10 | 10% |
+| 1 second | 1/10 | 10% |
+| 2 seconds | 2/10 | 20% |
+| 3 seconds | 2/10 | 20% |
+
+On the 10 negative videos (approximately 400 seconds of footage), Tier 1 generated nine incidents across five videos.
+
+This pilot is too small for firm conclusions.
+
+---
+
+## 7. Repository Structure
+
+```text
+dashcam-hazard-triage/
+│
+├── config/
+│   ├── config.yaml
+│   └── nexar.yaml
+│
+├── docs/
+│   └── labeling_rubric.md
+│
+├── scripts/
+│   └── create_nexar_split.py
+│
+├── src/
+│   ├── batch.py
+│   ├── build_features.py
+│   ├── classifier.py
+│   ├── label_tool.py
+│   ├── nexar_batch.py
+│   ├── phase3.py
+│   ├── postprocess_triage.py
+│   ├── render_overlay.py
+│   ├── run_all.py
+│   ├── run_live_demo.py
+│   ├── signals.py
+│   ├── track_video.py
+│   └── train_models.py
+│
+├── plots/
+│   └── Final evaluation plots
+│
+├── requirements.txt
+├── README.md
+└── .gitignore
+```
+
+Large datasets, raw videos, generated outputs, model weights, caches, and intermediate files are intentionally excluded from version control.
+
+---
+
+## 8. Installation and Setup
+
+### Requirements
+
+- Python (compatible with the dependency versions below)
+- CUDA-compatible GPU recommended for faster inference
+- Nexar collision dataset (must be obtained separately)
+
+### Dependencies
+
+The project uses the following Python libraries:
+
+| Library | Version | Purpose |
+|---|---|---|
+| Ultralytics | 8.4.210 | YOLO object detection |
+| OpenCV | 5.0.0.93 | Video processing |
+| NumPy | 2.5.4 | Numerical computation |
+| Pandas | 3.1.1 | Data processing |
+| PyYAML | 6.0.3 | Configuration management |
+| Scikit-learn | 1.9.1 | Machine-learning experiments |
+
+### Clone the Repository
+
+```bash
+git clone https://github.com/harshmane-git/dashcam-hazard-triage.git
+
+cd dashcam-hazard-triage
+```
+
+### Create a Virtual Environment
+
+```bash
+python -m venv .venv
+
+source .venv/bin/activate
+```
+
+### Install Dependencies
+
+```bash
+python -m pip install --upgrade pip
+
+pip install -r requirements.txt
+```
+
+### Dataset and Model Weights
+
+1. Obtain the Nexar collision dataset separately from its official distribution.
+2. Review its licensing and usage restrictions.
+3. Place the dataset in the expected local `data/` directory.
+4. Verify dataset paths in the YAML configuration files.
+5. Obtain the required YOLO model weights through the supported Ultralytics workflow.
+
+**Note:** Datasets, raw videos, generated outputs, and model weights are excluded from this repository.
+
+## 9. Running the Project
+
+The implementation is organized into separate modules under `src/`.
+
+| Script | Purpose |
+|---|---|
+| `batch.py` | Batch video processing |
+| `build_features.py` | Incident feature construction |
+| `classifier.py` | Risk classification |
+| `label_tool.py` | Incident labeling |
+| `nexar_batch.py` | Nexar dataset processing |
+| `phase3.py` | Third-stage processing |
+| `postprocess_triage.py` | Risk post-processing |
+| `render_overlay.py` | Video overlay rendering |
+| `run_all.py` | Pipeline execution |
+| `run_live_demo.py` | Live demonstration |
+| `signals.py` | Hazard signal processing |
+| `track_video.py` | Object detection and tracking |
+| `train_models.py` | Model training |
+
+Check the relevant script arguments and configuration files before execution. Exact command-line arguments depend on the implementation.
+
+---
+
+## 10. Limitations
+
+The experimental evaluation identifies several limitations:
+
+- Only 17 Medium/High incidents and eight Medium/High hazards are available in the own-footage labels.
+- All incidents were labeled by a single annotator.
+- Inter-annotator agreement has not yet been measured.
+- Rule thresholds were adjusted using the same gold dataset.
+- Detection mAP is not measured because bounding-box annotated images are unavailable.
+- The full held-out Nexar evaluation has not yet been completed.
+- Bounding-box growth can confuse target motion with ego-vehicle motion.
+- The current system does not directly capture hard braking by the ego vehicle.
+- Some collision events do not involve objects approaching from ahead and are outside the expected coverage of a forward-collision trigger.
+
+The system should be considered a research prototype and not used as the sole basis for real-world driving or safety decisions.
+
+---
+
+## 11. Future Work
+
+The following improvements are identified:
+
+1. Diagnose missed hazards and investigate trigger thresholds, lane estimation, and missing signals.
+2. Incorporate ego-vehicle braking and motion features.
+3. Introduce a minimum-duration filter to reduce false triggers.
+4. Complete the frozen-pipeline evaluation on the held-out Nexar dataset.
+5. Integrate a learned classifier trained on combined development data.
+6. Complete a viewer and demonstration interface.
+
+---
+
+## 12. Citation
+
+If you use or reference this project, please cite the project paper:
+
+**Sharda Desai, Harsh Mane, Manthan Mohite, and Nagarjun Mule.**
+
+*Two-Tier Dashcam Hazard Detection: Real-Time Collision Triggers with Triggered Risk Classification.*
+
+Department of Electronics and Telecommunication, Vishwakarma Institute of Technology, Pune, India.
+
+---
+
+## 13. License and Dataset Notice
+
+This project uses third-party software, pretrained models, and research datasets.
+
+- YOLO26 is distributed under the AGPL-3.0 license.
+- The Nexar collision dataset is subject to ethical-use restrictions and competition terms.
+- Dataset and model redistribution must comply with their respective licenses and terms.
+
+No training dataset, raw dashcam footage, generated videos, or pretrained model weights are included in this repository.
+
+---
